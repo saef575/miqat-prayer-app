@@ -1,0 +1,66 @@
+name: Build Miqat Android (APK & AAB)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze and test
+        run: |
+          flutter analyze
+          flutter test
+
+      - name: Create release signing keystore (uses GitHub Secrets if configured, otherwise generates one)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
+            printf "storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=upload-keystore.jks\n" \
+              "$KEYSTORE_PASSWORD" "$KEY_PASSWORD" "$KEY_ALIAS" > android/key.properties
+          else
+            keytool -genkey -v -keystore android/app/upload-keystore.jks \
+              -storetype JKS -keyalg RSA -keysize 2048 -validity 10000 \
+              -alias miqat -storepass miqat2026 -keypass miqat2026 \
+              -dname "CN=Miqat, OU=PrayerApp, O=Miqat, L=Riyadh, S=Riyadh, C=SA"
+            printf "storePassword=miqat2026\nkeyPassword=miqat2026\nkeyAlias=miqat\nstoreFile=upload-keystore.jks\n" \
+              > android/key.properties
+          fi
+
+      - name: Build signed Android APK & AAB
+        run: |
+          flutter build apk --release
+          flutter build appbundle --release
+
+      - name: Upload Miqat Android APK & AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: miqat-android-release
+          path: |
+            build/app/outputs/flutter-apk/app-release.apk
+            build/app/outputs/bundle/release/app-release.aab

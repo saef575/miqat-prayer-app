@@ -1,0 +1,92 @@
+# Codemagic CI/CD configuration for Miqat Prayer App
+# Workflow 1 (ios-free-ipa): 100% FREE — builds an unsigned .ipa you can install on your iPhone with Sideloadly or AltStore (no $99 Apple account needed).
+# Workflow 2 (ios-appstore-release): For publishing to Apple TestFlight & App Store when you have an Apple Developer Program account.
+
+workflows:
+  android-release:
+    name: Miqat Android APK & AAB (Galaxy Store / AppGallery / Google Play)
+    max_build_duration: 45
+    instance_type: linux_x2
+    environment:
+      flutter: stable
+      java: 17
+    scripts:
+      - name: Get Flutter packages
+        script: flutter pub get
+      - name: Run analyzer and tests
+        script: |
+          flutter analyze
+          flutter test
+      - name: Build Android APK & AAB
+        script: |
+          flutter build apk --release
+          flutter build appbundle --release
+    artifacts:
+      - build/app/outputs/flutter-apk/app-release.apk
+      - build/app/outputs/bundle/release/app-release.aab
+
+  ios-free-ipa:
+    name: Miqat iOS Free IPA (Sideloadly / AltStore)
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      flutter: stable
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Get Flutter packages
+        script: flutter pub get
+      - name: Run analyzer and tests
+        script: |
+          flutter analyze
+          flutter test
+      - name: Install CocoaPods
+        script: |
+          find . -name "Podfile" -execdir pod install \;
+      - name: Build unsigned iOS app & package IPA
+        script: |
+          flutter build ios --release --no-codesign
+          mkdir -p build/ios/ipa/Payload
+          cp -r build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
+          cd build/ios/ipa
+          zip -r Miqat-iOS-Unsigned.ipa Payload
+    artifacts:
+      - build/ios/ipa/Miqat-iOS-Unsigned.ipa
+
+  ios-appstore-release:
+    name: Miqat iOS App Store & TestFlight
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    integrations:
+      app_store_connect: codemagic_app_store_connect
+    environment:
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.miqat.miqatPrayerApp
+      flutter: stable
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Set up code signing settings on Xcode project
+        script: xcode-project use-profiles
+      - name: Get Flutter packages
+        script: flutter pub get
+      - name: Run analyzer and tests
+        script: |
+          flutter analyze
+          flutter test
+      - name: Install CocoaPods
+        script: |
+          find . -name "Podfile" -execdir pod install \;
+      - name: Build signed IPA for App Store
+        script: |
+          flutter build ipa --release \
+            --export-options-plist=/Users/builder/export_options.plist
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
+        submit_to_app_store: false
