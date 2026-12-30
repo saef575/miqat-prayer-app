@@ -1,0 +1,46 @@
+name: Build Miqat iOS IPA (Unsigned for Sideloadly / AltStore)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install Flutter dependencies
+        run: flutter pub get
+
+      - name: Run analyzer and unit tests
+        run: |
+          flutter analyze
+          flutter test
+
+      - name: Build unsigned iOS Release app
+        run: flutter build ios --release --no-codesign
+
+      - name: Bundle Makkah Adhan & 5-min chime sounds and package IPA
+        run: |
+          cp ios/Runner/adhan_makkah.mp3 build/ios/iphoneos/Runner.app/
+          cp ios/Runner/pre_adhan_chime.wav build/ios/iphoneos/Runner.app/
+          mkdir -p build/ios/ipa/Payload
+          cp -r build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
+          cd build/ios/ipa
+          zip -r Miqat-iOS-Unsigned.ipa Payload
+          ls -lh Miqat-iOS-Unsigned.ipa
+
+      - name: Upload Miqat iOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: miqat-ios-ipa
+          path: build/ios/ipa/Miqat-iOS-Unsigned.ipa

@@ -14,8 +14,9 @@ class NotificationService {
       FlutterLocalNotificationsPlugin();
   bool _initialized = false;
 
-  static const String _adhanChannelId = 'miqat_adhan_channel';
-  static const String _preAdhanChannelId = 'miqat_pre_adhan_channel';
+  // Versioned channel IDs so Android registers the custom Makkah Adhan & chime sounds cleanly.
+  static const String _adhanChannelId = 'miqat_adhan_makkah_v2';
+  static const String _preAdhanChannelId = 'miqat_pre_adhan_chime_v2';
 
   Future<void> initialize() async {
     if (_initialized || kIsWeb) return;
@@ -43,6 +44,11 @@ class NotificationService {
   void _configureLocalTimezone() {
     try {
       final localOffset = DateTime.now().timeZoneOffset;
+      // Prefer Asia/Riyadh directly for UTC+3 (no DST drift)
+      if (localOffset == const Duration(hours: 3)) {
+        tz.setLocalLocation(tz.getLocation('Asia/Riyadh'));
+        return;
+      }
       final locations = tz.timeZoneDatabase.locations;
       for (final entry in locations.entries) {
         final loc = entry.value;
@@ -54,7 +60,6 @@ class NotificationService {
           return;
         }
       }
-      // Fallback to Asia/Riyadh (+03:00) if no exact match
       tz.setLocalLocation(tz.getLocation('Asia/Riyadh'));
     } catch (_) {
       // Keep default tz.local if lookup fails
@@ -75,10 +80,11 @@ class NotificationService {
     final androidPlugin = _plugin.resolvePlatformSpecificImplementation<
         AndroidFlutterLocalNotificationsPlugin>();
     await androidPlugin?.requestNotificationsPermission();
+    await androidPlugin?.requestExactAlarmsPermission();
   }
 
-  /// Schedules both at-adhan notifications and pre-adhan reminders (e.g. 5 min before)
-  /// for today and tomorrow across all enabled prayers.
+  /// Schedules both at-adhan notifications (with Makkah Adhan sound) and
+  /// pre-adhan reminders (e.g. 5 min before with gentle chime) for today and tomorrow.
   Future<int> schedulePrayerNotifications({
     required DailyPrayerTimes today,
     required DailyPrayerTimes tomorrow,
@@ -108,13 +114,13 @@ class NotificationService {
 
         final baseId = (dayIndex + 1) * 100 + prayer.index * 10;
 
-        // 1) Pre-Adhan Reminder (default: 5 minutes before)
+        // 1) Pre-Adhan Reminder (default: 5 minutes before, gentle chime)
         if (preAdhanEnabled && preAdhanMinutes > 0) {
           final reminderTime = prayerTime.subtract(
             Duration(minutes: preAdhanMinutes),
           );
           if (reminderTime.isAfter(now)) {
-            await _scheduleSingle(
+            final ok = await _scheduleSingle(
               id: baseId + 1,
               title: 'اقترب وقت صلاة ${prayer.arabicName}',
               body:
@@ -123,12 +129,15 @@ class NotificationService {
               channelId: _preAdhanChannelId,
               channelName: 'تنبيه قبل الأذان',
               channelDescription: 'تنبيه قبل دخول وقت الصلاة بدقائق معدودة',
+              androidRawSound: 'pre_adhan_chime',
+              iosSoundFile: 'pre_adhan_chime.wav',
+              isAlarmAudio: false,
             );
-            scheduledCount++;
+            if (ok) scheduledCount++;
           }
         }
 
-        // 2) At-Adhan Notification
+        // 2) At-Adhan Notification (Makkah Adhan audio!)
         if (adhanEnabled && prayerTime.isAfter(now)) {
           final title = prayer == PrayerType.sunrise
               ? 'حان وقت شروق الشمس'
@@ -137,16 +146,22 @@ class NotificationService {
               ? 'أشرقت الشمس في ${location.name}'
               : 'حيّ على الصلاة — دخل وقت صلاة ${prayer.arabicName} في ${location.name}';
 
-          await _scheduleSingle(
+          final ok = await _scheduleSingle(
             id: baseId + 2,
             title: title,
             body: body,
             scheduledTime: prayerTime,
             channelId: _adhanChannelId,
-            channelName: 'تنبيهات الأذان',
-            channelDescription: 'إشعارات دخول أوقات الصلوات الخمس',
+            channelName: 'أذان الحرم المكي',
+            channelDescription: 'صوت الأذان عند دخول أوقات الصلوات الخمس',
+            androidRawSound:
+                prayer == PrayerType.sunrise ? 'pre_adhan_chime' : 'adhan_makkah',
+            iosSoundFile: prayer == PrayerType.sunrise
+                ? 'pre_adhan_chime.wav'
+                : 'adhan_makkah.mp3',
+            isAlarmAudio: prayer != PrayerType.sunrise,
           );
-          scheduledCount++;
+          if (ok) scheduledCount++;
         }
       }
     }
@@ -154,7 +169,7 @@ class NotificationService {
     return scheduledCount;
   }
 
-  Future<void> _scheduleSingle({
+  Future<bool> _scheduleSingle({
     required int id,
     required String title,
     required String body,
@@ -162,6 +177,9 @@ class NotificationService {
     required String channelId,
     required String channelName,
     required String channelDescription,
+    required String androidRawSound,
+    required String iosSoundFile,
+    required bool isAlarmAudio,
   }) async {
     final tzTime = tz.TZDateTime.from(scheduledTime, tz.local);
 
@@ -171,25 +189,49 @@ class NotificationService {
         channelName,
         channelDescription: channelDescription,
         importance: Importance.max,
-        priority: Priority.high,
+        priority: Priority.max,
         playSound: true,
+        sound: RawResourceAndroidNotificationSound(androidRawSound),
+        audioAttributesUsage: isAlarmAudio
+            ? AudioAttributesUsage.alarm
+            : AudioAttributesUsage.notification,
         enableVibration: true,
+        category: AndroidNotificationCategory.alarm,
       ),
-      iOS: const DarwinNotificationDetails(
+      iOS: DarwinNotificationDetails(
         presentAlert: true,
         presentBadge: true,
         presentSound: true,
+        sound: iosSoundFile,
       ),
     );
 
-    await _plugin.zonedSchedule(
-      id,
-      title,
-      body,
-      tzTime,
-      details,
-      androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
-    );
+    try {
+      await _plugin.zonedSchedule(
+        id,
+        title,
+        body,
+        tzTime,
+        details,
+        androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+      );
+      return true;
+    } catch (_) {
+      // Fallback if exact alarms permission is restricted by OS
+      try {
+        await _plugin.zonedSchedule(
+          id,
+          title,
+          body,
+          tzTime,
+          details,
+          androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+        );
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
   }
 
   Future<bool> sendTestNotification({required int preAdhanMinutes}) async {
@@ -198,23 +240,27 @@ class NotificationService {
 
     const details = NotificationDetails(
       android: AndroidNotificationDetails(
-        _preAdhanChannelId,
-        'تنبيه قبل الأذان',
-        channelDescription: 'إشعار تجريبي لتطبيق ميقات',
+        _adhanChannelId,
+        'أذان الحرم المكي',
+        channelDescription: 'صوت الأذان عند دخول أوقات الصلوات الخمس',
         importance: Importance.max,
-        priority: Priority.high,
+        priority: Priority.max,
+        playSound: true,
+        sound: RawResourceAndroidNotificationSound('adhan_makkah'),
+        audioAttributesUsage: AudioAttributesUsage.alarm,
       ),
       iOS: DarwinNotificationDetails(
         presentAlert: true,
         presentBadge: true,
         presentSound: true,
+        sound: 'adhan_makkah.mp3',
       ),
     );
 
     await _plugin.show(
       9999,
-      'تنبيه تجريبي — تطبيق ميقات',
-      'التنبيهات تعمل بنجاح! سيتم تنبيهك قبل الأذان بـ $preAdhanMinutes دقائق وعند دخول الوقت.',
+      'تجربة أذان الحرم المكي — ميقات',
+      'التنبيهات وصوت الأذان تعمل بنجاح! سيتم تنبيهك قبل الأذان بـ $preAdhanMinutes دقائق وعند دخول الوقت.',
       details,
     );
     return true;
