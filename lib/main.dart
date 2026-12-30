@@ -7,6 +7,7 @@ import 'screens/adhkar_screen.dart';
 import 'screens/prayer_times_screen.dart';
 import 'screens/qibla_screen.dart';
 import 'screens/settings_screen.dart';
+import 'screens/tracker_screen.dart';
 import 'state/app_controller.dart';
 import 'theme/app_theme.dart';
 
@@ -67,6 +68,7 @@ class _MiqatHomeShellState extends State<MiqatHomeShell> {
 
   static const _titles = [
     'ميقات',
+    'متابعتي والسنن',
     'اتجاه القبلة',
     'الأذكار والمسبحة',
     'الإعدادات',
@@ -76,6 +78,7 @@ class _MiqatHomeShellState extends State<MiqatHomeShell> {
   Widget build(BuildContext context) {
     final screens = [
       PrayerTimesScreen(controller: widget.controller),
+      TrackerScreen(controller: widget.controller),
       QiblaScreen(controller: widget.controller),
       AdhkarScreen(controller: widget.controller),
       SettingsScreen(controller: widget.controller),
@@ -102,6 +105,11 @@ class _MiqatHomeShellState extends State<MiqatHomeShell> {
             icon: Icon(Icons.access_time_outlined),
             selectedIcon: Icon(Icons.access_time_filled_rounded),
             label: 'المواقيت',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.checklist_rounded),
+            selectedIcon: Icon(Icons.task_alt_rounded),
+            label: 'متابعتي',
           ),
           NavigationDestination(
             icon: Icon(Icons.explore_outlined),

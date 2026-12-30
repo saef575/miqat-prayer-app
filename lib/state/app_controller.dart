@@ -1,14 +1,31 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/adhkar_data.dart';
+import '../data/cities_data.dart';
 import '../models/prayer_models.dart';
+import '../models/tracker_models.dart';
 import '../services/adhan_audio_service.dart';
 import '../services/location_service.dart';
 import '../services/notification_service.dart';
 import '../services/prayer_calculator.dart';
+
+class DayTrackerSummary {
+  const DayTrackerSummary({
+    required this.dateKey,
+    required this.shortWeekday,
+    required this.completedFard,
+    required this.isToday,
+  });
+
+  final String dateKey;
+  final String shortWeekday;
+  final int completedFard;
+  final bool isToday;
+}
 
 class AppController extends ChangeNotifier {
   AppController() {
@@ -32,6 +49,9 @@ class AppController extends ChangeNotifier {
   static const _kTasbihCount = 'tasbih_count';
   static const _kTasbihTarget = 'tasbih_target';
   static const _kTasbihTotal = 'tasbih_total';
+  static const _kPrayerLogs = 'prayer_logs_json';
+  static const _kSunnahLogs = 'sunnah_logs_json';
+  static const _kPinnedCities = 'pinned_cities_names';
 
   SharedPreferences? _prefs;
   Timer? _clockTimer;
@@ -67,6 +87,12 @@ class AppController extends ChangeNotifier {
   int _tasbihLifetimeTotal = 0;
 
   final Map<String, int> _adhkarProgress = {};
+  final Map<String, Map<String, int>> _prayerLogsByDate = {};
+  final Map<String, Set<String>> _sunnahLogsByDate = {};
+  List<CityLocation> _pinnedCities = [
+    CitiesData.all[0], // مكة المكرمة
+    CitiesData.all[1], // المدينة المنورة
+  ];
 
   DateTime _now = DateTime.now();
   late DailyPrayerTimes _todayTimes;
@@ -116,6 +142,95 @@ class AppController extends ChangeNotifier {
   int get tasbihLifetimeTotal => _tasbihLifetimeTotal;
 
   int dhikrDoneCount(String id) => _adhkarProgress[id] ?? 0;
+
+  // --- Prayer & 12-Sunnah Rawatib Tracker Getters ---
+  String _dateKeyFor(DateTime date) =>
+      '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+
+  String get _todayKey => _dateKeyFor(_now);
+
+  PrayerLogStatus todayPrayerStatus(PrayerType prayer) {
+    final idx = _prayerLogsByDate[_todayKey]?[prayer.name] ?? 0;
+    return PrayerLogStatus.values[idx.clamp(0, PrayerLogStatus.values.length - 1)];
+  }
+
+  int get todayCompletedFardCount => PrayerType.values
+      .where((p) => p.isObligatory && todayPrayerStatus(p).isCompleted)
+      .length;
+
+  bool isTodaySunnahDone(SunnahPrayer sunnah) =>
+      _sunnahLogsByDate[_todayKey]?.contains(sunnah.name) ?? false;
+
+  int get todayRawatibRakahCount => SunnahPrayer.values
+      .where((s) => s.isRawatib && isTodaySunnahDone(s))
+      .fold<int>(0, (sum, s) => sum + s.rakahCount);
+
+  int get prayerStreakDays {
+    var streak = 0;
+    final todayComplete = todayCompletedFardCount == 5;
+    var cursor = todayComplete
+        ? DateTime(_now.year, _now.month, _now.day)
+        : DateTime(_now.year, _now.month, _now.day).subtract(const Duration(days: 1));
+
+    for (var i = 0; i < 365; i++) {
+      final key = _dateKeyFor(cursor);
+      final dayMap = _prayerLogsByDate[key];
+      final count = PrayerType.values
+          .where((p) => p.isObligatory && ((dayMap?[p.name] ?? 0) > 0))
+          .length;
+      if (count == 5) {
+        streak++;
+        cursor = cursor.subtract(const Duration(days: 1));
+      } else {
+        break;
+      }
+    }
+    return streak;
+  }
+
+  List<DayTrackerSummary> get last7DaysSummary {
+    const shortNames = ['إث', 'ثل', 'أر', 'خم', 'جم', 'سب', 'أح'];
+    final today = DateTime(_now.year, _now.month, _now.day);
+    return List.generate(7, (index) {
+      final date = today.subtract(Duration(days: 6 - index));
+      final key = _dateKeyFor(date);
+      final dayMap = _prayerLogsByDate[key];
+      final count = PrayerType.values
+          .where((p) => p.isObligatory && ((dayMap?[p.name] ?? 0) > 0))
+          .length;
+      return DayTrackerSummary(
+        dateKey: key,
+        shortWeekday: shortNames[date.weekday - 1],
+        completedFard: count,
+        isToday: index == 6,
+      );
+    });
+  }
+
+  // --- Pinned Cities World Prayer Board ---
+  List<CityLocation> get pinnedCities => List.unmodifiable(_pinnedCities);
+
+  NextPrayerInfo nextPrayerForCity(CityLocation city) {
+    final cityToday = PrayerCalculator.calculate(
+      date: _now,
+      latitude: city.latitude,
+      longitude: city.longitude,
+      method: _method,
+      madhab: _madhab,
+    );
+    final cityTomorrow = PrayerCalculator.calculate(
+      date: _now.add(const Duration(days: 1)),
+      latitude: city.latitude,
+      longitude: city.longitude,
+      method: _method,
+      madhab: _madhab,
+    );
+    return PrayerCalculator.nextPrayer(
+      now: _now,
+      today: cityToday,
+      tomorrow: cityTomorrow,
+    );
+  }
 
   Future<void> initialize() async {
     _prefs = await SharedPreferences.getInstance();
@@ -241,6 +356,45 @@ class AppController extends ChangeNotifier {
     _tasbihCount = p.getInt(_kTasbihCount) ?? 0;
     _tasbihTarget = p.getInt(_kTasbihTarget) ?? 33;
     _tasbihLifetimeTotal = p.getInt(_kTasbihTotal) ?? 0;
+
+    final rawLogs = p.getString(_kPrayerLogs);
+    if (rawLogs != null) {
+      try {
+        final decoded = jsonDecode(rawLogs) as Map<String, dynamic>;
+        decoded.forEach((dateKey, value) {
+          if (value is Map<String, dynamic>) {
+            _prayerLogsByDate[dateKey] = value.map(
+              (k, v) => MapEntry(k, (v as num).toInt()),
+            );
+          }
+        });
+      } catch (_) {}
+    }
+
+    final rawSunnah = p.getString(_kSunnahLogs);
+    if (rawSunnah != null) {
+      try {
+        final decoded = jsonDecode(rawSunnah) as Map<String, dynamic>;
+        decoded.forEach((dateKey, value) {
+          if (value is List) {
+            _sunnahLogsByDate[dateKey] =
+                value.map((e) => e.toString()).toSet();
+          }
+        });
+      } catch (_) {}
+    }
+
+    final savedPinned = p.getStringList(_kPinnedCities);
+    if (savedPinned != null) {
+      final resolved = <CityLocation>[];
+      for (final name in savedPinned) {
+        final match = CitiesData.all.where((c) => c.name == name).firstOrNull;
+        if (match != null) resolved.add(match);
+      }
+      if (resolved.isNotEmpty) {
+        _pinnedCities = resolved;
+      }
+    }
   }
 
   void _recalculate() {
@@ -451,6 +605,50 @@ class AppController extends ChangeNotifier {
   Future<void> resetTasbihCount() async {
     _tasbihCount = 0;
     await _prefs?.setInt(_kTasbihCount, 0);
+    notifyListeners();
+  }
+
+  // --- Tracker & Pinned Cities Mutations ---
+
+  Future<void> cycleTodayPrayerStatus(PrayerType prayer) async {
+    if (!prayer.isObligatory) return;
+    final dayMap = _prayerLogsByDate.putIfAbsent(_todayKey, () => {});
+    final current = todayPrayerStatus(prayer);
+    dayMap[prayer.name] = current.next.index;
+    await _prefs?.setString(_kPrayerLogs, jsonEncode(_prayerLogsByDate));
+    notifyListeners();
+  }
+
+  Future<void> toggleTodaySunnah(SunnahPrayer sunnah) async {
+    final daySet = _sunnahLogsByDate.putIfAbsent(_todayKey, () => <String>{});
+    if (daySet.contains(sunnah.name)) {
+      daySet.remove(sunnah.name);
+    } else {
+      daySet.add(sunnah.name);
+    }
+    final serializable = _sunnahLogsByDate.map(
+      (k, v) => MapEntry(k, v.toList()),
+    );
+    await _prefs?.setString(_kSunnahLogs, jsonEncode(serializable));
+    notifyListeners();
+  }
+
+  Future<void> addPinnedCity(CityLocation city) async {
+    if (_pinnedCities.any((c) => c.name == city.name)) return;
+    _pinnedCities = [..._pinnedCities, city];
+    await _prefs?.setStringList(
+      _kPinnedCities,
+      _pinnedCities.map((c) => c.name).toList(),
+    );
+    notifyListeners();
+  }
+
+  Future<void> removePinnedCity(CityLocation city) async {
+    _pinnedCities = _pinnedCities.where((c) => c.name != city.name).toList();
+    await _prefs?.setStringList(
+      _kPinnedCities,
+      _pinnedCities.map((c) => c.name).toList(),
+    );
     notifyListeners();
   }
 

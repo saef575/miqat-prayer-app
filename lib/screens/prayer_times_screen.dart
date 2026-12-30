@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import '../data/cities_data.dart';
 import '../models/prayer_models.dart';
+import '../screens/khushu_screen.dart';
 import '../services/prayer_calculator.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
@@ -148,8 +150,14 @@ class PrayerTimesScreen extends StatelessWidget {
         ),
         SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
             child: _NightSunnahCard(today: today),
+          ),
+        ),
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+            child: _PinnedCitiesBoard(controller: controller),
           ),
         ),
       ],
@@ -417,6 +425,43 @@ class _HeroPrayerCard extends StatelessWidget {
                       ),
                     ),
                   ),
+                  const SizedBox(height: 12),
+                  InkWell(
+                    onTap: () => KhushuReadinessScreen.open(context, controller),
+                    borderRadius: BorderRadius.circular(14),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 9,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.11),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: AppColors.darkGold.withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Icon(
+                            Icons.self_improvement_rounded,
+                            color: AppColors.darkGold,
+                            size: 18,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            'وضع الخشوع والاستعداد لصلاة ${next.prayer.arabicName}',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 12.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -652,6 +697,155 @@ class _NightStat extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _PinnedCitiesBoard extends StatelessWidget {
+  const _PinnedCitiesBoard({required this.controller});
+
+  final AppController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final pinned = controller.pinnedCities;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Icon(Icons.public_rounded, size: 18, color: colors.primary),
+            const SizedBox(width: 6),
+            Text(
+              'مقارنة المدن (العائلة والسفر)',
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const Spacer(),
+            TextButton.icon(
+              onPressed: () => _showAddPinnedCityDialog(context),
+              icon: const Icon(Icons.add_rounded, size: 18),
+              label: const Text('إضافة مدينة'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        if (pinned.isEmpty)
+          Card(
+            margin: EdgeInsets.zero,
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Text(
+                'أضف مدن عائلتك أو وجهات سفرك لمقارنة أوقات الصلاة بسهولة.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.onSurface.withValues(alpha: 0.65),
+                ),
+                textAlign: TextAlign.center,
+              ),
+            ),
+          )
+        else
+          SizedBox(
+            height: 112,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: pinned.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 10),
+              itemBuilder: (context, index) {
+                final city = pinned[index];
+                final next = controller.nextPrayerForCity(city);
+                return SizedBox(
+                  width: 168,
+                  child: Card(
+                    margin: EdgeInsets.zero,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  city.name,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.titleSmall?.copyWith(
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                              InkWell(
+                                onTap: () => controller.removePinnedCity(city),
+                                child: Icon(
+                                  Icons.close_rounded,
+                                  size: 16,
+                                  color: colors.onSurface.withValues(alpha: 0.45),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const Spacer(),
+                          Text(
+                            'القادمة: ${next.prayer.arabicName}',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: colors.primary,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          Text(
+                            PrayerCalculator.formatTime12hArabic(next.time),
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+      ],
+    );
+  }
+
+  Future<void> _showAddPinnedCityDialog(BuildContext context) {
+    return showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (context) {
+        return ListView.builder(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+          itemCount: CitiesData.all.length,
+          itemBuilder: (context, index) {
+            final city = CitiesData.all[index];
+            final alreadyAdded =
+                controller.pinnedCities.any((c) => c.name == city.name);
+            return ListTile(
+              title: Text(city.name),
+              subtitle: Text(city.country),
+              trailing: alreadyAdded
+                  ? Icon(
+                      Icons.check_rounded,
+                      color: Theme.of(context).colorScheme.primary,
+                    )
+                  : const Icon(Icons.add_circle_outline_rounded),
+              onTap: () async {
+                await controller.addPinnedCity(city);
+                if (context.mounted) Navigator.of(context).pop();
+              },
+            );
+          },
+        );
+      },
     );
   }
 }
